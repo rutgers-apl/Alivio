@@ -95,7 +95,7 @@ pub(crate) fn check_reg_readable_ex(
             if crate::refinement::emit::try_emit_path_unreachable_entry(env, state) {
                 log::info!(
                     target: "app",
-                    "[bcf] reactive path-unreachable: discharged !read_ok reject at pc {} for {:?} (cvc5 proof, kind=UNREACHABLE) — continuing path (check_reg_arg semantics)",
+                    "[bcf] reactive path-unreachable: discharged !read_ok reject at pc {} for {:?} (solver proof) — continuing path (check_reg_arg semantics)",
                     state.pc, reg
                 );
                 // Kernel check_reg_arg (verifier.c:4136-4140): a discharged

@@ -37,7 +37,7 @@ pub(crate) fn census_log(
 /// rejection site (`memory::access`), mirroring the kernel's
 /// `bcf_prove_unreachable` at verifier.c:8224→8255.
 pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &State) -> bool {
-    use crate::refinement::bundle::{BCF_BUNDLE_KIND_UNREACHABLE, RefineEntry};
+    use crate::refinement::bundle::RefineEntry;
     use crate::refinement::refine_unreachable::try_prove_unreachable;
     use log::info;
 
@@ -129,7 +129,7 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
                     rok.goal_root,
                     rok.sym.exprs,
                     rok.proof_bytes,
-                    BCF_BUNDLE_KIND_UNREACHABLE,
+                    rok.kind,
                 );
                 if std::env::var("ALIVIO_BCF_REPLAY_DEBUG").ok().as_deref() == Some("1") {
                     eprintln!(
@@ -169,12 +169,13 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
         ok.goal_root,
         ok.sym.exprs,
         ok.proof_bytes,
-        BCF_BUNDLE_KIND_UNREACHABLE,
+        ok.kind,
     );
     info!(
         target: "app",
-        "[bcf] path-unreachable speculation: cvc5 proof {} bytes (hash {:016x})",
+        "[bcf] path-unreachable speculation: solver proof {} bytes, kind={} (hash {:016x})",
         entry.proof_bytes.len(),
+        entry.kind,
         entry.cond_hash
     );
     if std::env::var("ALIVIO_BCF_CENSUS").ok().as_deref() == Some("1") {
@@ -209,7 +210,7 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
                 ok_no_rw.goal_root,
                 ok_no_rw.sym.exprs,
                 ok_no_rw.proof_bytes,
-                BCF_BUNDLE_KIND_UNREACHABLE,
+                ok_no_rw.kind,
             );
             let nr_dup = env
                 .bcf_proofs
@@ -233,7 +234,7 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
                     rok.goal_root,
                     rok.sym.exprs,
                     rok.proof_bytes,
-                    BCF_BUNDLE_KIND_UNREACHABLE,
+                    rok.kind,
                 );
                 replay_goals_produced += 1;
                 let ra_dup = env
@@ -268,7 +269,7 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
                         ok_an.goal_root,
                         ok_an.sym.exprs,
                         ok_an.proof_bytes,
-                        BCF_BUNDLE_KIND_UNREACHABLE,
+                        ok_an.kind,
                     );
                     let an_dup = env
                         .bcf_proofs
@@ -348,7 +349,7 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
             ok_no_rw.goal_root,
             ok_no_rw.sym.exprs,
             ok_no_rw.proof_bytes,
-            BCF_BUNDLE_KIND_UNREACHABLE,
+            ok_no_rw.kind,
         );
         let already_have = env
             .bcf_proofs
@@ -365,8 +366,9 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
         if !already_have {
             info!(
                 target: "app",
-                "[bcf] path-unreachable (no-rewrite): cvc5 proof {} bytes (hash {:016x})",
+                "[bcf] path-unreachable (no-rewrite): solver proof {} bytes, kind={} (hash {:016x})",
                 entry_no_rw.proof_bytes.len(),
+                entry_no_rw.kind,
                 entry_no_rw.cond_hash
             );
             env.bcf_proofs.push(entry_no_rw);
@@ -388,7 +390,7 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
                 ok_lf.goal_root,
                 ok_lf.sym.exprs,
                 ok_lf.proof_bytes,
-                BCF_BUNDLE_KIND_UNREACHABLE,
+                ok_lf.kind,
             );
             let lf_dup = env
                 .bcf_proofs
@@ -398,8 +400,8 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
             if !lf_dup {
                 info!(
                     target: "app",
-                    "[bcf] path-unreachable (legacy-fold): cvc5 proof {} bytes (hash {:016x})",
-                    entry_lf.proof_bytes.len(), entry_lf.cond_hash
+                    "[bcf] path-unreachable (legacy-fold): solver proof {} bytes, kind={} (hash {:016x})",
+                    entry_lf.proof_bytes.len(), entry_lf.kind, entry_lf.cond_hash
                 );
                 env.bcf_proofs.push(entry_lf);
             }
@@ -442,7 +444,7 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
                     ok_t.goal_root,
                     ok_t.sym.exprs,
                     ok_t.proof_bytes,
-                    BCF_BUNDLE_KIND_UNREACHABLE,
+                    ok_t.kind,
                 );
                 let t_dup = env
                     .bcf_proofs
@@ -452,8 +454,8 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
                 if !t_dup {
                     info!(
                         target: "app",
-                        "[bcf] path-unreachable (traj-natural): cvc5 proof {} bytes (hash {:016x})",
-                        entry_t.proof_bytes.len(), entry_t.cond_hash
+                        "[bcf] path-unreachable (traj-natural): solver proof {} bytes, kind={} (hash {:016x})",
+                        entry_t.proof_bytes.len(), entry_t.kind, entry_t.cond_hash
                     );
                     env.bcf_proofs.push(entry_t);
                 }
@@ -493,7 +495,7 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
                         ok.goal_root,
                         ok.sym.exprs,
                         ok.proof_bytes,
-                        BCF_BUNDLE_KIND_UNREACHABLE,
+                        ok.kind,
                     );
                     let rf_dup = env
                         .bcf_proofs
@@ -572,7 +574,7 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
                         ok.goal_root,
                         ok.sym.exprs,
                         ok.proof_bytes,
-                        BCF_BUNDLE_KIND_UNREACHABLE,
+                        ok.kind,
                     );
                     let already_have = env
                         .bcf_proofs
@@ -601,8 +603,9 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
                     if !already_have {
                         info!(
                             target: "app",
-                            "[bcf] ancestor-discharge: cvc5 proof {} bytes (hash {:016x}, depth={}, rw={})",
+                            "[bcf] ancestor-discharge: solver proof {} bytes, kind={} (hash {:016x}, depth={}, rw={})",
                             extra_entry.proof_bytes.len(),
+                            extra_entry.kind,
                             extra_entry.cond_hash,
                             depth,
                             use_rewrite,
@@ -621,7 +624,7 @@ pub(crate) fn try_emit_path_unreachable_entry(env: &mut VerifierEnv, state: &Sta
                         rok.goal_root,
                         rok.sym.exprs,
                         rok.proof_bytes,
-                        BCF_BUNDLE_KIND_UNREACHABLE,
+                        rok.kind,
                     );
                     let ra_dup = env
                         .bcf_proofs

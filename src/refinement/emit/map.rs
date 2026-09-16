@@ -260,12 +260,12 @@ pub(crate) fn try_bcf_refine_map(
             ok.goal_root,
             ok.sym.exprs,
             ok.proof_bytes,
-            crate::refinement::bundle::BCF_BUNDLE_KIND_REFINE,
+            ok.kind,
         );
         log::info!(
             target: "app",
-            "[bcf] refined map-OOB at base={:?} insn_off={} size={} (size_reg={:?}) limit={}: cvc5 proof {} bytes (hash {:016x})",
-            base, insn_off, size, size_reg, map_limit, entry.proof_bytes.len(), entry.cond_hash
+            "[bcf] refined map-OOB at base={:?} insn_off={} size={} (size_reg={:?}) limit={}: solver proof {} bytes, kind={} (hash {:016x})",
+            base, insn_off, size, size_reg, map_limit, entry.proof_bytes.len(), entry.kind, entry.cond_hash
         );
         if let Ok(prefix) = std::env::var("ALIVIO_BCF_DUMP_PROOF") {
             let idx = env.bcf_proofs.len();

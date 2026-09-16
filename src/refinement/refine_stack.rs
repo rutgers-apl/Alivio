@@ -16,22 +16,26 @@
 use crate::analysis::machine::reg::Reg;
 use crate::analysis::machine::state::State;
 use crate::common::constants;
+use crate::refinement::backend;
 use crate::refinement::bcf::BPF_JSGT;
 use crate::refinement::smtlib;
-use crate::refinement::solver;
 use crate::refinement::symbolic::{SymbolicState, build_goal_root};
 use log::{debug, warn};
 
-/// Attempt to discharge a stack-OOB rejection via cvc5. Returns the BCF
-/// proof bytes on success; `None` if no refinement could be built (no bcf
-/// state, no contributor, missing symbolic info) or cvc5 didn't return
+/// Attempt to discharge a stack-OOB rejection via the selected backend
+/// (`$ALIVIO_BCF_BACKEND`; cvc5 by default). Returns the proof bytes on
+/// success; `None` if no refinement could be built (no bcf state, no
+/// contributor, missing symbolic info) or the solver didn't return
 /// `unsat`.
 /// Returned on success: the goal-root expr-id and the symbolic-state
-/// snapshot whose `exprs` table the goal lives in, plus the proof bytes.
+/// snapshot whose `exprs` table the goal lives in, plus the proof bytes and
+/// the bundle `kind` those bytes must be tagged with (backend-dependent —
+/// see [`backend::solve`]).
 pub struct RefineOk {
     pub proof_bytes: Vec<u8>,
     pub goal_root: u32,
     pub sym: SymbolicState,
+    pub kind: u32,
 }
 
 pub fn try_refine_stack_oob(
@@ -139,21 +143,23 @@ pub fn try_refine_stack_oob(
     if std::env::var("ALIVIO_BCF_DUMP_SMT").is_ok() {
         eprintln!("---- [bcf] SMT-LIB to cvc5 ----\n{}\n---- end ----", smt);
     }
-    match solver::solve(&smt) {
-        Ok(bytes) => {
+    match backend::solve(&smt, crate::refinement::bundle::BCF_BUNDLE_KIND_REFINE) {
+        Ok(ok) => {
             debug!(
-                "[bcf] stack-OOB refinement: cvc5 accepted ({} bytes)",
-                bytes.len()
+                "[bcf] stack-OOB refinement: solver accepted ({} bytes, kind={})",
+                ok.proof_bytes.len(),
+                ok.kind
             );
             let goal_root = build_goal_root(&mut sym, oob);
             Some(RefineOk {
-                proof_bytes: bytes,
+                proof_bytes: ok.proof_bytes,
                 goal_root,
                 sym,
+                kind: ok.kind,
             })
         }
         Err(e) => {
-            debug!("[bcf] stack-OOB refinement: cvc5 declined ({})", e);
+            debug!("[bcf] stack-OOB refinement: solver declined ({})", e);
             None
         }
     }

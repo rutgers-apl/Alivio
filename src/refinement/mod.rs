@@ -8,6 +8,7 @@
 //! the BCF kernel patches (distilled from
 //! set1 + set2 in `/Users/yalucai/BCF/patches-kernel/`).
 
+pub mod backend;
 pub mod bcf;
 pub mod bundle;
 pub mod canonical_hash;
@@ -18,3 +19,4 @@ pub mod refine_unreachable;
 pub mod smtlib;
 pub mod solver;
 pub mod symbolic;
+pub mod z3_solver;

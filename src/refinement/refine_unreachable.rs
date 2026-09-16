@@ -13,17 +13,21 @@
 //! path_cond fallback (commit 39f5104ed029).
 
 use crate::analysis::machine::state::State;
+use crate::refinement::backend;
+use crate::refinement::bundle::BCF_BUNDLE_KIND_UNREACHABLE;
 use crate::refinement::smtlib;
-use crate::refinement::solver;
 use crate::refinement::symbolic::{RegBounds, SymbolicState};
 use log::{debug, warn};
 
 /// Returned on success: the goal-root expr-id and the symbolic-state
-/// snapshot whose `exprs` table the goal lives in, plus the proof bytes.
+/// snapshot whose `exprs` table the goal lives in, plus the proof bytes and
+/// the bundle `kind` those bytes must be tagged with (backend-dependent —
+/// see [`backend::solve`]).
 pub struct UnreachableOk {
     pub proof_bytes: Vec<u8>,
     pub goal_root: u32,
     pub sym: SymbolicState,
+    pub kind: u32,
 }
 
 /// Attempt to speculatively discharge a kernel-rejection site by proving
@@ -1179,20 +1183,22 @@ fn try_prove_unreachable_inner(
         );
     }
 
-    match solver::solve(&smt) {
-        Ok(bytes) => {
+    match backend::solve(&smt, BCF_BUNDLE_KIND_UNREACHABLE) {
+        Ok(ok) => {
             debug!(
-                "[bcf] path-unreachable: cvc5 accepted ({} bytes)",
-                bytes.len()
+                "[bcf] path-unreachable: solver accepted ({} bytes, kind={})",
+                ok.proof_bytes.len(),
+                ok.kind
             );
             Some(UnreachableOk {
-                proof_bytes: bytes,
+                proof_bytes: ok.proof_bytes,
                 goal_root,
                 sym,
+                kind: ok.kind,
             })
         }
         Err(e) => {
-            debug!("[bcf] path-unreachable: cvc5 declined ({})", e);
+            debug!("[bcf] path-unreachable: solver declined ({})", e);
             // Kernel-mirror rewrite (K==K) above may have removed a
             // constraint that was load-bearing for unsat. Fallback: undo
             // the rewrite and retry with the original VAR-form path_conds.
@@ -1214,15 +1220,17 @@ fn try_prove_unreachable_inner(
                     Ok(s) => s,
                     Err(_) => return None,
                 };
-                if let Ok(bytes) = solver::solve(&smt2) {
+                if let Ok(ok) = backend::solve(&smt2, BCF_BUNDLE_KIND_UNREACHABLE) {
                     debug!(
-                        "[bcf] path-unreachable: cvc5 accepted fallback ({} bytes)",
-                        bytes.len()
+                        "[bcf] path-unreachable: solver accepted fallback ({} bytes, kind={})",
+                        ok.proof_bytes.len(),
+                        ok.kind
                     );
                     return Some(UnreachableOk {
-                        proof_bytes: bytes,
+                        proof_bytes: ok.proof_bytes,
                         goal_root: fallback_goal,
                         sym,
+                        kind: ok.kind,
                     });
                 }
             }
@@ -1266,7 +1274,7 @@ pub fn build_unreachable_from_replay(mut sym: SymbolicState) -> Option<Unreachab
     } else {
         None
     };
-    let solved = solver::solve(&smt);
+    let solved = backend::solve(&smt, BCF_BUNDLE_KIND_UNREACHABLE);
     if let Some(h) = formed_hash {
         eprintln!(
             "[census-formed] hash={:016x} solve_ok={}",
@@ -1274,10 +1282,11 @@ pub fn build_unreachable_from_replay(mut sym: SymbolicState) -> Option<Unreachab
             solved.is_ok()
         );
     }
-    let bytes = solved.ok()?;
+    let ok = solved.ok()?;
     Some(UnreachableOk {
-        proof_bytes: bytes,
+        proof_bytes: ok.proof_bytes,
         goal_root,
         sym,
+        kind: ok.kind,
     })
 }

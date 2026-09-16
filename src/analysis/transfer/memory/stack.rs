@@ -9,7 +9,7 @@ use crate::analysis::machine::reg_types::RegType;
 use crate::analysis::machine::stack_state::StackState;
 use crate::analysis::machine::state::State;
 use crate::common::constants;
-use crate::refinement::bundle::{BCF_BUNDLE_KIND_REFINE, RefineEntry};
+use crate::refinement::bundle::RefineEntry;
 use crate::refinement::refine_stack::try_refine_stack_oob;
 use log::{error, info};
 
@@ -50,16 +50,11 @@ fn try_bcf_refine_stack(
     else {
         return false;
     };
-    let entry = RefineEntry::new(
-        ok.goal_root,
-        ok.sym.exprs,
-        ok.proof_bytes,
-        BCF_BUNDLE_KIND_REFINE,
-    );
+    let entry = RefineEntry::new(ok.goal_root, ok.sym.exprs, ok.proof_bytes, ok.kind);
     info!(
         target: "app",
-        "[bcf] refined stack-OOB at base={:?} off={} size={}: cvc5 proof {} bytes (hash {:016x})",
-        base, instruction_offset, size, entry.proof_bytes.len(), entry.cond_hash
+        "[bcf] refined stack-OOB at base={:?} off={} size={}: solver proof {} bytes, kind={} (hash {:016x})",
+        base, instruction_offset, size, entry.proof_bytes.len(), entry.kind, entry.cond_hash
     );
     // Dev hook: write each raw cvc5 proof to a sidecar `.bcf` file so it can
     // be scp'd to the Linux box and fed to `bcf-checker` directly without

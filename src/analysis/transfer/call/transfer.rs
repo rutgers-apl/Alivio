@@ -42,7 +42,7 @@ fn try_discharge_helper_arg_reject(env: &mut VerifierEnv, state: &State, pc: usi
     {
         log::info!(
             target: "app",
-            "[bcf] reactive path-unreachable: discharged helper-arg reject at pc {pc} (cvc5 proof, kind=UNREACHABLE)"
+            "[bcf] reactive path-unreachable: discharged helper-arg reject at pc {pc} (solver proof)"
         );
         env.error = None;
         env.bcf_path_unreachable = true;

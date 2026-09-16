@@ -400,7 +400,7 @@ pub fn check_load(env: &mut VerifierEnv, state: &State, base: Reg, size: i64, of
             if crate::refinement::emit::try_emit_path_unreachable_entry(env, state) {
                 info!(
                     target: "app",
-                    "[bcf] reactive path-unreachable: discharged generic-load reject at pc {} (cvc5 proof, kind=UNREACHABLE)",
+                    "[bcf] reactive path-unreachable: discharged generic-load reject at pc {} (solver proof)",
                     pc
                 );
                 // (children_unsafe marking happens inside

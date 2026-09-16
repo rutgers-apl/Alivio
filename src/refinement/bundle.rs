@@ -35,6 +35,13 @@ pub const BCF_BUNDLE_MAGIC: u32 = 0x42464342; // 'BCFB' little-endian
 pub const BCF_BUNDLE_KIND_REFINE: u32 = 1;
 #[allow(dead_code)]
 pub const BCF_BUNDLE_KIND_UNREACHABLE: u32 = 2;
+/// z3/clausal backend (see `refinement::backend`, `refinement::z3_solver`):
+/// proof bytes are a raw DRAT trace, not a BCF-calculus proof. **No kernel
+/// checker for this kind exists yet** — entries of this kind are for
+/// userspace round-trip testing of the z3 backend only; a real kernel will
+/// reject (or simply not recognize) a bundle containing one until the
+/// kernel-side LRAT checker lands.
+pub const BCF_BUNDLE_KIND_CLAUSAL: u32 = 3;
 
 pub const BUNDLE_HEADER_SIZE: usize = 16;
 pub const BUNDLE_ENTRY_SIZE: usize = 28;

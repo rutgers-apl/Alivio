@@ -32,9 +32,9 @@
 use crate::analysis::machine::reg::Reg;
 use crate::analysis::machine::state::State;
 use crate::analysis::transfer::alu::helpers::bcf_reg_bounds;
+use crate::refinement::backend;
 use crate::refinement::bcf::{BPF_ADD, BPF_JGT, BPF_JSGT, BPF_JSLT};
 use crate::refinement::smtlib;
-use crate::refinement::solver;
 use crate::refinement::symbolic::{SymbolicState, build_goal_root};
 use log::{debug, warn};
 
@@ -228,20 +228,22 @@ pub fn try_refine_map_access(
     {
         return None;
     }
-    match solver::solve(&smt) {
-        Ok(bytes) => {
+    match backend::solve(&smt, crate::refinement::bundle::BCF_BUNDLE_KIND_REFINE) {
+        Ok(ok) => {
             debug!(
-                "[bcf] map-OOB refinement: cvc5 accepted ({} bytes)",
-                bytes.len()
+                "[bcf] map-OOB refinement: solver accepted ({} bytes, kind={})",
+                ok.proof_bytes.len(),
+                ok.kind
             );
             Some(super::refine_stack::RefineOk {
-                proof_bytes: bytes,
+                proof_bytes: ok.proof_bytes,
                 goal_root,
                 sym,
+                kind: ok.kind,
             })
         }
         Err(e) => {
-            debug!("[bcf] map-OOB refinement: cvc5 declined ({})", e);
+            debug!("[bcf] map-OOB refinement: solver declined ({})", e);
             None
         }
     }
