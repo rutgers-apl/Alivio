@@ -7,12 +7,14 @@ use crate::pcc::ProgramCertificate;
 /// Abstract domain mode for numerical analysis
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DomainMode {
-    /// Zone domain (DBM) - tracks relational constraints x - y <= c
-    /// More precise, especially for packet bounds checking
-    #[default]
+    /// Zone domain (DBM) - tracks relational constraints x - y <= c.
+    /// More precise than the kernel, especially for packet bounds checking.
+    /// Opt-in via `--zone-mode`; not used by the PCB/BCF pipeline.
     Zone,
-    /// Interval domain - kernel verifier style, per-register bounds only
-    /// Less precise but matches kernel behavior
+    /// Interval domain - kernel verifier style, per-register bounds only.
+    /// Matches the kernel's numeric analysis; the default, and the mode
+    /// PCB/BCF bundle generation relies on.
+    #[default]
     Interval,
 }
 
@@ -84,7 +86,7 @@ pub struct VerifierConfig {
     /// Detect bounded loops via pattern matching (e.g., `if r != K goto loop_head`)
     /// and allow early convergence without fully exploring all iterations.
     /// This is a precision improvement over the kernel verifier.
-    /// Disabled automatically by --kernel-mode.
+    /// Off by default (kernel-faithful); turned on by `--zone-mode`.
     pub detect_bounded_loops: bool,
 
     /// Require loops to have a single entry point (the loop head).
@@ -140,7 +142,9 @@ impl Default for VerifierConfig {
             // Recovers functions that converge in 1M–4M but abort
             // spuriously at the kernel's 1M; see `max_insn` doc.
             bcf_max_insn: 4_000_000,
-            domain_mode: DomainMode::Zone,
+            // Kernel-faithful by default (what `--kernel-mode` used to
+            // select): interval domain, no bounded-loop detection.
+            domain_mode: DomainMode::Interval,
             skip_dbm_check: false,
             use_widening: false,
             max_states_per_pc: 64,
@@ -149,7 +153,7 @@ impl Default for VerifierConfig {
             target_btf_path: None,
             enable_path_trace: false,
             map_overrides: std::collections::HashMap::new(),
-            detect_bounded_loops: true, // Default: enabled for precision
+            detect_bounded_loops: false, // kernel-faithful; `--zone-mode` enables it
             require_single_loop_entry: false, // Default: allow multi-entry loops
             enable_private_stack: true, // mirror v6.12+ kernel default
             certificate_output: None,

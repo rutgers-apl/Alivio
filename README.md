@@ -62,14 +62,15 @@ are no compatibility aliases for the old ones.*
 
 ## Features
 
-* **Kernel Verifier Mirror (`--kernel-mode`):** LIFO-DFS exploration,
+* **Kernel Verifier Mirror (default):** LIFO-DFS exploration,
   `is_state_visited`-style pruning, and precision backtracking matching the
   kernel verifier. This is the mode used for all BCF work.
 * **BCF Proof Bundles (`--bcf`):** Per-rejection SMT goals proven with a
   BCF-patched cvc5; proofs are packed into a `.bcf-bundle` sidecar the
   patched kernel consumes at load time.
-* **Abstract Interpretation (Zone Domain):** Difference Bound Matrices (DBM)
+* **Optional Zone Domain (`--zone-mode`):** Difference Bound Matrices (DBM)
   track relational constraints (e.g., `r1 < r2 + 10`) and value ranges.
+  Off by default.
 * **Tri-state Numbers (Tnum):** Bitwise knowledge (known-0 / known-1 /
   unknown bits) for precise bitwise-operation analysis.
 * **Context Validation:** Strict access rules per BPF program type
@@ -213,24 +214,25 @@ The verifier tracks program state using complementary abstract domains:
 
 **1. Numeric Domain (selectable via flags)**
 
-*Zone Domain (default, `--zone-mode`):*
+*Interval Domain (default; `--kernel-mode` is accepted and changes nothing):*
+- Per-register bounds only (signed/unsigned 32/64-bit min/max)
+- Matches the kernel verifier's numeric analysis
+- The mode used for kernel-faithful mirroring and all BCF work
+
+*Zone Domain (opt-in, `--zone-mode`):*
 - Difference Bound Matrices (DBM) represent constraints `xi - xj <= c`
 - Tracks relational bounds between registers (e.g., `r1 <= r2 + 10`)
 - Floyd-Warshall closure for constraint propagation
 - More precise than the kernel, especially for packet bounds checking
-
-*Interval Domain (`--kernel-mode`):*
-- Per-register bounds only (signed/unsigned 32/64-bit min/max)
-- Matches the kernel verifier's numeric analysis
-- The mode used for kernel-faithful mirroring and all BCF work
+- Also turns on bounded-loop detection; not used for BCF bundles
 
 **2. Tri-state Numbers (Tnum)** — each bit classified as known-0, known-1,
 or unknown; precise bitwise-op analysis, used in both modes.
 
 ### Kernel Compatibility Mode
 
-`--kernel-mode` makes alivio mirror the kernel verifier's exploration, not
-just its numeric domain:
+By default alivio mirrors the kernel verifier's exploration, not just its
+numeric domain (`--kernel-mode` selects the same settings explicitly):
 
 - **Interval domain** instead of DBM (bounded-loop detection off; loop
   back-edges allowed, matching the privileged/`bpf_capable` kernel path).
@@ -352,8 +354,8 @@ per-PC state caps, diagnostics).
 
 | Flag | Effect |
 | --- | --- |
-| `--kernel-mode` | Mirror the kernel verifier: interval domain + kernel exploration order. Required for BCF work |
-| `--zone-mode` | Zone domain (default, more precise than the kernel) |
+| `--kernel-mode` | Mirror the kernel verifier: interval domain + kernel exploration order. This is the default; the flag is kept for existing scripts |
+| `--zone-mode` | Opt into the zone domain + bounded-loop detection (more precise than the kernel; not used for BCF) |
 | `--bcf` | Enable BCF symbolic tracking + proof emission; writes `.bcf-bundle` sidecar |
 | `--target-btf <PATH>` | Kernel BTF blob for applying CO-RE relocations |
 | `--max-insn <N>` | Step budget (default 1,000,000; also raises the BCF budget) |
@@ -407,6 +409,7 @@ focused on verification.
 | `scripts/alivio_memory_cop.sh` | Background memory cop: kills the largest alivio worker(s) when cumulative RSS exceeds the cap. |
 | `scripts/prevail.py` | Prevail catalogue runner + benchmark. |
 | `scripts/demo_e2e.sh`, `scripts/demo_e2e_cilium.sh` | Demo drivers for the end-to-end flow. |
+| `scripts/pcb_demo.py` | Interactive step-by-step PCB walkthrough (program → rejection → refinement condition → bundle → kernel load → trust). Steps 1-4 run anywhere; kernel steps need the VM (`--live`), or replay a `--record`ed run. |
 
 ## Examples
 

@@ -42,10 +42,12 @@ pub struct GlobalOpts {
     #[arg(long = "very-verbose", global = true)]
     pub very_verbose: bool,
 
-    /// Use kernel-style interval domain (also sets single-entry loops, disables bounded-loop detection)
+    /// Kernel-faithful interval domain, no bounded-loop detection. This is
+    /// now the default; the flag is kept so existing scripts keep working.
     #[arg(long = "kernel-mode", alias = "interval", global = true)]
     pub kernel_mode: bool,
-    /// Use zone domain (default; more precise)
+    /// Use the zone (DBM) domain plus bounded-loop detection (opt-in; more
+    /// precise than the kernel, not used for PCB/BCF bundles)
     #[arg(long = "zone-mode", alias = "zone", global = true)]
     pub zone_mode: bool,
 
@@ -309,10 +311,11 @@ impl GlobalOpts {
             c.verbosity = 0;
         }
 
-        // Domain mode. `--kernel-mode` sets a triplet (interval domain,
-        // single-entry loops on, bounded-loop detection off) to mirror the
-        // historical behavior. `--zone-mode` only flips the domain back —
-        // loop flags must be set explicitly if needed.
+        // Domain mode. The default config is already kernel-faithful
+        // (interval domain, bounded-loop detection off, back-edges allowed);
+        // `--kernel-mode` re-asserts it. `--zone-mode` opts into the zone
+        // domain together with bounded-loop detection, the combination that
+        // used to be the default. Explicit loop flags below still override.
         if self.kernel_mode {
             c.domain_mode = DomainMode::Interval;
             c.detect_bounded_loops = false;
@@ -326,6 +329,7 @@ impl GlobalOpts {
         }
         if self.zone_mode {
             c.domain_mode = DomainMode::Zone;
+            c.detect_bounded_loops = true;
         }
 
         if self.skip_dbm {
