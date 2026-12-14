@@ -408,8 +408,7 @@ focused on verification.
 | `scripts/calico_anchor_unified_bundle.sh` | Builds the calico anchor unified bundle and kernel-loads it; anchor-regression gate. |
 | `scripts/alivio_memory_cop.sh` | Background memory cop: kills the largest alivio worker(s) when cumulative RSS exceeds the cap. |
 | `scripts/prevail.py` | Prevail catalogue runner + benchmark. |
-| `scripts/demo_e2e.sh`, `scripts/demo_e2e_cilium.sh` | Demo drivers for the end-to-end flow. |
-| `scripts/pcb_demo.py` | Interactive step-by-step PCB walkthrough (program → rejection → refinement condition → bundle → kernel load → trust). Steps 1-4 run anywhere; kernel steps need the VM (`--live`), or replay a `--record`ed run. |
+| `scripts/demo_e2e.sh`, `scripts/demo_e2e_cilium.sh` | Older non-interactive demo drivers for the end-to-end flow. The interactive PCB walkthrough is in [`demo/`](demo/README.md). |
 
 ## Examples
 

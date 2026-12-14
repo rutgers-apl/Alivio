@@ -23,12 +23,13 @@ mirroring, PCC certificates, the selftest and corpus harnesses.
 
 ## 1.1 Build
 
-Requires a Rust toolchain (via [rustup](https://rustup.rs)); no minimum
-version beyond what `Cargo.toml` resolves.
+Requires Rust 1.85 or newer (the crate uses edition 2024). Install it with
+[rustup](https://rustup.rs): distro packages are often too old (Ubuntu
+24.04's `cargo` is 1.75).
 
 ```bash
 git clone https://github.com/rutgers-apl/Alivio.git
-cd alivio
+cd Alivio
 cargo build --release
 ```
 
@@ -186,7 +187,7 @@ diagnostics.
 ## 2.3 Smoke test
 
 ```bash
-./target/release/alivio --bcf --kernel-mode verify bcf-tests/shift_constraint.bpf.o
+./target/release/alivio --bcf verify bcf-tests/shift_constraint.bpf.o
 ```
 
 Expect a proof line, a bundle line, and a `Success!`:
@@ -201,9 +202,10 @@ Without `--bcf` the same object is rejected (`Stack out of bounds at pc
 9`) — that contrast is the whole point of the tool. Proof and bundle byte
 counts vary with your cvc5 build; the canonical hash does not.
 
-More sample objects are in `bcf-tests/`. `--bcf` is only meaningful
-together with `--kernel-mode`, since the goals must match the ones the real
-kernel needs discharged.
+More sample objects are in `bcf-tests/`. alivio's default mode mirrors
+the kernel verifier (interval domain, kernel exploration order), which
+`--bcf` relies on: the goals must match the ones the real kernel needs
+discharged. Don't combine `--bcf` with `--zone-mode`.
 
 ---
 
@@ -231,8 +233,9 @@ sudo apt install -y libseccomp-dev libcap-ng-dev \
                     python3-venv \
                     clang llvm libbpf-dev dwarves
 
-# Rust toolchain
-command -v cargo >/dev/null || \
+# Rust toolchain via rustup (>= 1.85; a distro cargo is usually too old,
+# and rustup's ~/.cargo/bin goes first on PATH once sourced)
+[ -x "$HOME/.cargo/bin/cargo" ] || \
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source "$HOME/.cargo/env"
 
@@ -250,6 +253,11 @@ newgrp kvm
 ```bash
 git clone https://github.com/SunHao-0/BCF ~/BCF
 cd ~/BCF
+# install-deps.sh pip-installs these at the end; on Ubuntu 24.04+ and
+# Debian 12+ pip refuses system-wide installs (PEP 668) and the script
+# aborts. Installing them from apt first makes it skip that step.
+sudo apt install -y python3-numpy python3-matplotlib python3-scipy \
+                    python3-seaborn python3-prettytable python3-pandas
 ./scripts/install-deps.sh   # kernel + cvc5 + qemu deps
 ```
 
@@ -374,7 +382,7 @@ Build a bundle on the host, load it in the VM:
 ```bash
 cd $ALIVIO
 cp bcf-tests/shift_constraint.bpf.o ~/BCF/sweep/
-./target/release/alivio --bcf --kernel-mode verify ~/BCF/sweep/shift_constraint.bpf.o
+./target/release/alivio --bcf verify ~/BCF/sweep/shift_constraint.bpf.o
 
 ssh -i ~/BCF/imgs/bookworm.id_rsa -p 10023 root@localhost \
   "/root/bcf/sweep/test_loader /root/bcf/sweep/shift_constraint.bpf.o \
@@ -387,26 +395,19 @@ difference is the result this tier exists to demonstrate.
 
 ## 3.8 Interactive demo
 
-[`scripts/demo_e2e.sh`](scripts/demo_e2e.sh) walks any BPF object through
-the full kernel-rejects → alivio-discharges → kernel-accepts story, pausing
-between steps and dumping bundle contents:
+[`demo/`](demo) holds a self-contained, step-by-step PCB walkthrough (the
+program, the kernel's rejection, the refinement condition, the bundle, the
+kernel load, and the trust boundary). `demo/setup.sh` does tiers 1-3 in one
+command on a fresh Ubuntu machine; then:
 
 ```bash
-scripts/demo_e2e.sh <prog.bpf.o> [--type TYPE] [--no-pause]
+demo/pcb_demo.py      # Enter advances, q quits
 ```
 
-Good starter objects, each a small program the kernel rejects alone but
-alivio can discharge:
-
-```bash
-scripts/demo_e2e.sh bcf-tests/shift_constraint.bpf.o --type tracepoint
-scripts/demo_e2e.sh bcf-tests/stack_ptr_varoff.bpf.o
-scripts/demo_e2e.sh bcf-tests/unreachable_arsh.bpf.o
-```
-
-Objects outside `~/BCF/` are copied into `~/BCF/sweep/` so the VM sees them
-over virtiofs. Default program type is `classifier`; pass `--type xdp` /
-`kprobe` / `tracepoint` for other hooks.
+[`demo/README.md`](demo/README.md) has the full walkthrough with expected
+output, offline replay, and troubleshooting.
+The older non-interactive driver is still at
+[`scripts/demo_e2e.sh`](scripts/demo_e2e.sh) `<prog.bpf.o> [--type TYPE]`.
 
 ---
 
@@ -444,8 +445,8 @@ diagnostic table.
 | `ALIVIO_BCF_EAGER_FLUSH=<path>` | Flush the bundle after every push, for runs that may be killed | 2, 3 |
 | `ALIVIO_BCF_DUMP_SMT=<dir>` | Dump per-site SMT-LIB queries to `<dir>` | 2, 3 |
 
-Kernel-shape exploration is the `--kernel-mode` **flag**, not an
-environment variable.
+Kernel-shape exploration is alivio's default (the `--kernel-mode` flag is
+still accepted and changes nothing); it is not an environment variable.
 
 ---
 
@@ -466,7 +467,7 @@ environment variable.
 * *`cvc5 binary not found at …`* — set `ALIVIO_CVC5` (§2.2); re-run
   `build.sh solver` if the binary really is missing.
 * *cvc5 runs but no bundle appears* — the goals didn't discharge. Check
-  you passed `--kernel-mode` alongside `--bcf`.
+  you did not pass `--zone-mode` alongside `--bcf`.
 * *`build.sh solver` skips instead of rebuilding* — `rm -rf ~/BCF/build/cvc5-*`.
 
 **Tier 3**

@@ -4,42 +4,28 @@
 Walks one BPF object through the PCB pipeline, pausing between steps:
 
   1. The program          C source and the BPF bytecode clang produced
-  2. Where it goes wrong  the kernel's verifier (mirrored by alivio) rejects
+  2. Where it goes wrong  the kernel verifier rejects it (alivio, which
+                          mirrors the kernel, and the real kernel agree)
   3. What gets proved     the refinement condition alivio hands to cvc5
   4. The certificate      the .bcf-bundle: one (goal, proof) entry per site
   5. Shipping the proof   one BPF_PROG_LOAD carries bytecode + bundle; the
                           kernel checks the proofs and accepts the program
   6. Trust                what the kernel has to trust, and what it doesn't
+  7. (--tamper only)      a proof with one byte flipped: the kernel refuses it
 
-Steps 1-4 run live on any machine with alivio and the BCF-patched cvc5
-(macOS or Linux). Step 5 (and the kernel half of step 2) needs the patched
-kernel VM from SETUP.md section 3. Three ways to run it:
+See demo/README.md. Run demo/check_env.sh first.
 
-  default      no VM: the kernel steps print the command they would run
-  --live       run the kernel steps in the VM (run this on the VM host)
-  --record F   like --live, and save the kernel output to F (JSON)
-  --replay F   show kernel output recorded earlier with --record, labeled
-               as a recording (for a stage with no network)
-
-Usage:
-  scripts/pcb_demo.py [OBJ] [--src FILE] [--type TYPE] [--no-pause]
-                      [--live | --record FILE | --replay FILE] [--tamper]
-
-  OBJ defaults to bcf-tests/shift_constraint.bpf.o (source in
-  bcf-tests/src/). --tamper (live only) also loads a copy of the bundle with
-  one proof byte flipped, to show the kernel refusing a bad proof.
-
-Environment:
-  ALIVIO              alivio binary (default: target/release/alivio)
-  ALIVIO_CVC5         BCF-patched cvc5 (alivio's own default otherwise)
-  PCB_DEMO_VM_SSH     command prefix that runs a shell command in the VM
-                      (default: ssh -n -i ~/BCF/imgs/bookworm.id_rsa
-                       -p 10023 ... root@localhost)
-  PCB_DEMO_LOADER     test_loader path inside the VM
-                      (default: /root/bcf/sweep/test_loader)
+Kernel modes (steps 2 and 5 talk to the patched-kernel VM):
+  (default)       the VM runs on this Linux host (SETUP.md tier 3)
+  --remote HOST   alivio runs here (e.g. a Mac); the VM runs on HOST,
+                  reached over ssh
+  --no-kernel     skip the kernel; print the commands instead
+  --replay FILE   show kernel output recorded earlier with --record
+  --record FILE   run the kernel steps (local or --remote) and save them
 """
 
 import argparse
+import base64
 import datetime
 import json
 import os
@@ -49,23 +35,23 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
-DEFAULT_OBJ = REPO / "bcf-tests" / "shift_constraint.bpf.o"
+DEMO = Path(__file__).resolve().parent
+REPO = DEMO.parent
+DEFAULT_OBJ = DEMO / "examples" / "shift_constraint.bpf.o"
 
-# Host dir shared with the VM over virtiofs (SETUP.md: ~/BCF -> /root/bcf).
-SHARE_HOST = Path.home() / "BCF"
+# The VM shares the host's ~/BCF at /root/bcf over virtiofs (SETUP.md 3.5).
+BCF_DIR = os.environ.get("PCB_DEMO_BCF_DIR", "BCF")  # relative to $HOME
 SHARE_VM = "/root/bcf"
 STAGE_SUBDIR = "sweep/pcb_demo"
-
-DEFAULT_VM_SSH = (
-    f"ssh -n -i {Path.home()}/BCF/imgs/bookworm.id_rsa -p 10023 "
-    "-o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=5 "
-    "root@localhost"
-)
-DEFAULT_LOADER = "/root/bcf/sweep/test_loader"
+VM_PORT = os.environ.get("PCB_DEMO_VM_PORT", "10023")
+LOADER = os.environ.get("PCB_DEMO_LOADER", "/root/bcf/sweep/test_loader")
+SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+VM_SSH_OPTS = SSH_OPTS + ["-o", "StrictHostKeyChecking=no",
+                          "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]
 
 KIND_NAMES = {1: "REFINE", 2: "UNREACHABLE"}
 
@@ -188,14 +174,19 @@ def die(msg):
 
 
 def alivio_bin():
-    p = Path(os.environ.get("ALIVIO", REPO / "target" / "release" / "alivio"))
+    p = Path(os.environ.get("ALIVIO_BIN", REPO / "target" / "release" / "alivio"))
     if not p.exists():
         die(f"alivio not found at {p}; build it with `cargo build --release`")
     return p
 
 
+DEFAULT_CVC5 = Path.home() / "BCF" / "output" / "cvc5-libs" / "bin" / "cvc5"
+
+
 def run(argv, env_extra=None, timeout=600):
     env = dict(os.environ)
+    if "ALIVIO_CVC5" not in env and DEFAULT_CVC5.exists():
+        env["ALIVIO_CVC5"] = str(DEFAULT_CVC5)   # where demo/setup.sh builds it
     if env_extra:
         env.update(env_extra)
     t0 = time.monotonic()
@@ -237,6 +228,25 @@ def bytecode_listing(obj):
             listing[sec] = []
             continue
         m = re.match(r"^\s*(\d+):\s+(.*\S)\s*$", ln)
+        if m and sec is not None:
+            listing[sec].append((int(m.group(1)), m.group(2)))
+    return listing
+
+
+def alivio_listing(alivio, obj):
+    """Fallback when llvm-objdump is missing: alivio's own lowered listing."""
+    rc, out, _ = run([alivio, "verify", obj])
+    listing, sec = {}, None
+    for ln in out.splitlines():
+        m = re.match(r"^Analyzing Section: '(.+)'", ln)
+        if m and m.group(1) in listing:
+            continue
+        m = re.match(r"^Test 'prog: .*, section: (.+)': Lowered Program AST:", ln)
+        if m:
+            sec = m.group(1)
+            listing[sec] = []
+            continue
+        m = re.match(r"^\s+(\d{4}): (.*\S)\s*$", ln)
         if m and sec is not None:
             listing[sec].append((int(m.group(1)), m.group(2)))
     return listing
@@ -376,45 +386,65 @@ def parse_bundle(path):
 
 
 class Kernel:
-    """Runs, records or replays the kernel steps."""
+    """Runs (locally or on a remote host), records, or replays the kernel steps."""
 
-    def __init__(self, mode, obj, prog_type, record_path=None, replay_path=None):
+    def __init__(self, mode, obj, prog_type, remote=None, record_path=None, replay_path=None):
         self.mode = mode  # "off" | "live" | "replay"
         self.obj = Path(obj)
         self.prog_type = prog_type
+        self.remote = remote
         self.record_path = record_path
         self.rec = {}
-        self.vm_ssh = shlex.split(os.environ.get("PCB_DEMO_VM_SSH", DEFAULT_VM_SSH))
-        self.loader = os.environ.get("PCB_DEMO_LOADER", DEFAULT_LOADER)
+        self.stage_vm = f"{SHARE_VM}/{STAGE_SUBDIR}"
         if mode == "replay":
             data = json.loads(Path(replay_path).read_text())
             if data.get("object") != self.obj.name:
-                die(f"recording is for {data.get('object')}, not {self.obj.name}")
+                die(f"{replay_path} is a recording of {data.get('object')}, not {self.obj.name}")
             self.rec = data
         if mode == "live":
-            self.stage_host = SHARE_HOST / STAGE_SUBDIR
-            self.stage_vm = f"{SHARE_VM}/{STAGE_SUBDIR}"
-            rc, out = self.vm(f"test -x {self.loader} && uname -r")
+            rc, out = self.vm(f"test -x {LOADER} && uname -r")
             if rc != 0:
-                die("VM not reachable or test_loader missing (SETUP.md section 3). "
-                    f"Tried: {' '.join(self.vm_ssh)}")
-            self.rec = {"object": self.obj.name, "vm_kernel": out.strip(),
-                        "recorded": datetime.datetime.now().isoformat(timespec="seconds")}
+                where = f"on {remote}" if remote else "on this host"
+                die(f"cannot reach the VM {where}, or {LOADER} is missing in it.\n"
+                    + "".join(f"       | {ln}\n" for ln in out.strip().splitlines()) +
+                    "       Run demo/check_env.sh to see what is missing, or use\n"
+                    "       --no-kernel / --replay demo/recordings/<obj>.json.")
+            self.rec = {"object": self.obj.name, "vm_kernel": out.strip().splitlines()[-1],
+                        "recorded": datetime.datetime.now().isoformat(timespec="seconds"),
+                        "host": "remote" if remote else "local"}
 
-    def vm(self, cmd, timeout=600):
-        p = subprocess.run(self.vm_ssh + [cmd], stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, text=True, timeout=timeout)
+    # -- transport ---------------------------------------------------------
+    def vm(self, cmd, timeout=900):
+        """Run a shell command inside the VM; returns (rc, combined output)."""
+        if self.remote:
+            inner = (f"ssh -n -i $HOME/{BCF_DIR}/imgs/bookworm.id_rsa -p {VM_PORT} "
+                     + " ".join(VM_SSH_OPTS) + " root@localhost " + shlex.quote(cmd))
+            argv = ["ssh", "-n"] + SSH_OPTS + [self.remote, inner]
+        else:
+            key = Path.home() / BCF_DIR / "imgs" / "bookworm.id_rsa"
+            argv = ["ssh", "-n", "-i", str(key), "-p", VM_PORT] + VM_SSH_OPTS + ["root@localhost", cmd]
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, timeout=timeout)
         return p.returncode, p.stdout
 
-    def loader_cmd(self, bundle_vm=None):
-        t = f"--type {self.prog_type} " if self.prog_type else ""
-        obj_vm = f"{self.stage_vm}/{self.obj.name}" if self.mode == "live" else f"<vm>/{self.obj.name}"
-        return f"{self.loader} {t}{obj_vm}" + (f" {bundle_vm}" if bundle_vm else "")
-
     def stage(self, files):
-        self.stage_host.mkdir(parents=True, exist_ok=True)
-        for f in files:
-            shutil.copyfile(f, self.stage_host / Path(f).name)
+        """Put files where the VM sees them: <host>:~/BCF/sweep/pcb_demo/."""
+        if self.remote:
+            d = f"{BCF_DIR}/{STAGE_SUBDIR}"
+            subprocess.run(["ssh", "-n"] + SSH_OPTS + [self.remote, f"mkdir -p {d}"], check=True)
+            subprocess.run(["scp", "-q"] + SSH_OPTS + [str(f) for f in files]
+                           + [f"{self.remote}:{d}/"], check=True)
+        else:
+            d = Path.home() / BCF_DIR / STAGE_SUBDIR
+            d.mkdir(parents=True, exist_ok=True)
+            for f in files:
+                shutil.copyfile(f, d / Path(f).name)
+
+    # -- steps ---------------------------------------------------------------
+    def loader_cmd(self, bundle_name=None):
+        t = f"--type {self.prog_type} " if self.prog_type else ""
+        cmd = f"{LOADER} {t}{self.stage_vm}/{self.obj.name}"
+        return cmd + (f" {self.stage_vm}/{bundle_name}" if bundle_name else "")
 
     def step(self, key, cmd):
         """Run `cmd` in the VM (live) or fetch it from the recording."""
@@ -423,29 +453,44 @@ class Kernel:
             rc, out = self.vm(cmd)
             _, dmesg = self.vm("dmesg")
             self.rec[key] = {"cmd": cmd, "rc": rc, "out": out, "dmesg": dmesg}
-            self.save()
+            if self.record_path:
+                Path(self.record_path).write_text(json.dumps(self.rec, indent=1) + "\n")
             return self.rec[key]
         if self.mode == "replay":
             return self.rec.get(key)
         return None
 
-    def save(self):
-        if self.record_path:
-            Path(self.record_path).write_text(json.dumps(self.rec, indent=1))
-
     def label(self):
         if self.mode == "replay":
             return yellow(f"  [RECORDED {self.rec.get('recorded', '?')} on kernel "
                           f"{self.rec.get('vm_kernel', '?')}; replayed, not run now]")
-        return green(f"  [LIVE on kernel {self.rec.get('vm_kernel', '?')}]")
+        where = f" via {self.remote}" if self.remote else ""
+        return green(f"  [LIVE: kernel {self.rec.get('vm_kernel', '?')}{where}]")
 
 
 def verifier_log_tail(out, n=14):
     m = re.search(r"-- BEGIN PROG LOAD LOG --\n(.*?)-- END PROG LOAD LOG --", out, re.S)
     if not m:
         return out.strip().splitlines()[-n:]
-    lines = [ln for ln in m.group(1).splitlines() if ln.strip()]
+    # drop the kernel's own debug instrumentation lines ("[ZK ...]")
+    lines = [ln for ln in m.group(1).splitlines() if ln.strip() and "[ZK" not in ln]
     return lines[-n:]
+
+
+def bcf_dmesg(dmesg):
+    """The kernel's BCF lines, shortened: no timestamps, no hex dumps, no repeats."""
+    out, seen = [], set()
+    for ln in dmesg.splitlines():
+        ln = re.sub(r"^\[\s*\d+\.\d+\]\s?", "", ln)
+        if not re.search(r"bcf_bundle_prevalidate|bcf_check_proof|bcf_canonical_hash|try_discharge", ln):
+            continue
+        m = re.match(r"(bcf_canonical_hash):.*?(hash=0x[0-9a-f]+)", ln)
+        if m:
+            ln = f"{m.group(1)}: {m.group(2)}"
+        if ln not in seen:
+            seen.add(ln)
+            out.append(ln)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -461,11 +506,14 @@ def main():
     ap.add_argument("--type", dest="prog_type", help="libbpf prog type for test_loader")
     ap.add_argument("--no-pause", action="store_true")
     ap.add_argument("--no-color", action="store_true")
+    ap.add_argument("--remote", metavar="HOST",
+                    help="run the kernel steps in the VM on HOST (user@host), over ssh")
     g = ap.add_mutually_exclusive_group()
-    g.add_argument("--live", action="store_true")
-    g.add_argument("--record", metavar="FILE")
-    g.add_argument("--replay", metavar="FILE")
-    ap.add_argument("--tamper", action="store_true")
+    g.add_argument("--no-kernel", action="store_true", help="skip the kernel steps")
+    g.add_argument("--record", metavar="FILE", help="save the kernel output to FILE")
+    g.add_argument("--replay", metavar="FILE", help="replay kernel output saved with --record")
+    ap.add_argument("--tamper", action="store_true",
+                    help="also load a bundle with one proof byte flipped")
     a = ap.parse_args()
     NO_PAUSE = a.no_pause
     if a.no_color:
@@ -474,14 +522,33 @@ def main():
     obj = Path(a.obj).resolve()
     if not obj.is_file():
         die(f"not a file: {obj}")
-    src = Path(a.src) if a.src else obj.parent / "src" / obj.name.replace(".bpf.o", ".bpf.c")
+    if a.src:
+        src = Path(a.src)
+    else:
+        stem = obj.name[:-2] if obj.name.endswith(".o") else obj.name
+        cands = [obj.parent / f"{stem}.c", obj.parent / "src" / f"{stem}.c"]
+        src = next((c_ for c_ in cands if c_.is_file()), cands[0])
     notes = NOTES.get(obj.name, {})
-    alivio = alivio_bin()
-    mode = "live" if (a.live or a.record) else ("replay" if a.replay else "off")
-    kern = Kernel(mode, obj, a.prog_type, record_path=a.record, replay_path=a.replay)
+    mode = "off" if a.no_kernel else ("replay" if a.replay else "live")
+    kern = Kernel(mode, obj, a.prog_type, remote=a.remote,
+                  record_path=a.record, replay_path=a.replay)
+    # --record also saves alivio's side, so --replay needs only python3
+    # (a backup for a stage without network or without alivio installed).
+    replayed = kern.rec.get("alivio") if mode == "replay" else None
+    recorded = kern.rec.setdefault("alivio", {}) if a.record else None
+    alivio = Path("alivio") if replayed else alivio_bin()
+
+    def arun(key, argv, env_extra=None):
+        if replayed and key in replayed:
+            d = replayed[key]
+            return d["rc"], d["out"], d["dt"]
+        rc_, out_, dt_ = run(argv, env_extra=env_extra)
+        if recorded is not None:
+            recorded[key] = {"rc": rc_, "out": out_, "dt": dt_}
+        return rc_, out_, dt_
 
     # Work on a copy so the bundle lands next to it, not in the repo.
-    work = Path(os.environ.get("TMPDIR", "/tmp")) / "pcb_demo"
+    work = Path(tempfile.gettempdir()) / "pcb_demo"
     work.mkdir(parents=True, exist_ok=True)
     wobj = work / obj.name
     shutil.copyfile(obj, wobj)
@@ -498,8 +565,8 @@ def main():
         "solver and ships the proof with the program. The kernel only checks",
         "the proof; it never runs a solver.",
         "",
-        f"Program : {obj.relative_to(REPO) if obj.is_relative_to(REPO) else obj}",
-        f"Kernel  : {dict(off='not connected (kernel steps shown as commands)', live='live VM', replay='recorded run')[mode]}",
+        f"Program : {os.path.relpath(obj, REPO) if str(obj).startswith(str(REPO) + os.sep) else obj}",
+        f"Kernel  : {dict(off='skipped (--no-kernel): kernel steps print their commands', live='patched kernel in the VM' + (f' on {a.remote}' if a.remote else ''), replay='recorded run, replayed (' + a.replay + ')' if a.replay else '')[mode]}",
     ])
     pause()
 
@@ -513,7 +580,12 @@ def main():
         print(bold(f"  {src.name}"))
         box(lines[:40] + ([dim(f"... ({len(lines) - 40} more lines)")] if len(lines) > 40 else []))
         print()
-    listing = bytecode_listing(wobj)
+    if replayed and "listing" in replayed:
+        listing = {k: [tuple(x) for x in v] for k, v in replayed["listing"].items()}
+    else:
+        listing = bytecode_listing(wobj) or alivio_listing(alivio, wobj)
+        if recorded is not None:
+            recorded["listing"] = listing
     prog_secs = {s: l for s, l in listing.items() if l}
     for sec, insns in list(prog_secs.items())[:1]:
         print(bold(f"  BPF bytecode, section {sec}  ({len(insns)} instructions)"))
@@ -532,7 +604,7 @@ def main():
          "reaches the same verdict the kernel would.", ""])
     argv = [alivio, "verify", wobj]
     show_cmd(["alivio", "verify", obj.name])
-    rc, out, dt = run(argv)
+    rc, out, dt = arun("verify", argv)
     errs = [ln for ln in out.splitlines()
             if ln.startswith("[Verifier] FAILURE:") or re.search(r"\.\.\. (PASS|FAIL)$", ln)]
     reject_pc = None
@@ -560,7 +632,7 @@ def main():
     if mode != "off":
         print()
         print(bold("  The real kernel, without a proof:"))
-        print(kern.label() if mode == "live" or kern.rec.get("no_bundle") else "")
+        print(kern.label())
         if mode == "live":
             kern.stage([wobj])
         r = kern.step("no_bundle", kern.loader_cmd())
@@ -571,7 +643,7 @@ def main():
             print("    " + (green("→ loaded") if ok else red(f"→ rejected (exit {r['rc']})")))
     else:
         print()
-        print(dim("  On the patched-kernel VM this step also runs the real kernel:"))
+        print(dim("  With the kernel VM, this step also loads it into the real kernel:"))
         print(dim(f"  $ {kern.loader_cmd()}"))
     pause()
 
@@ -586,9 +658,13 @@ def main():
     # alivio also writes each query to $ALIVIO_BCF_DUMP_SMT/query_NNNN.smt2
     smt_dir = work / "smt"
     shutil.rmtree(smt_dir, ignore_errors=True)
-    rc, out, dt = run(argv, env_extra={"ALIVIO_BCF_DUMP_SMT": str(smt_dir)})
+    rc, out, dt = arun("verify_bcf", argv, env_extra={"ALIVIO_BCF_DUMP_SMT": str(smt_dir)})
+    if replayed and "bundle_b64" in replayed:
+        bundle.write_bytes(base64.b64decode(replayed["bundle_b64"]))
+    elif recorded is not None and bundle.exists():
+        recorded["bundle_b64"] = base64.b64encode(bundle.read_bytes()).decode()
     goals = re.findall(r"---- \[bcf\] SMT-LIB to cvc5[^\n]*\n(.*?)\n---- end ----", out, re.S)
-    proved = [ln.split("[bcf] ", 1)[1].replace(str(work) + "/", "") for ln in out.splitlines()
+    proved = [re.sub(r"\S*/pcb_demo/", "", ln.split("[bcf] ", 1)[1]) for ln in out.splitlines()
               if "[bcf]" in ln and "proof" in ln]
     if not goals:
         print(dim("    (no refinement conditions: nothing to prove)"))
@@ -656,21 +732,25 @@ def main():
     print(dim("   64-bit canonical hash; the structural goal comparison is marked TODO"))
     print(dim("   in linux-deltas/patches/0004.)"))
     print()
-    bundle_vm = f"{kern.stage_vm}/{bundle.name}" if mode == "live" else f"<vm>/{bundle.name}"
     if mode == "live":
         kern.stage([wobj, bundle])
-    r = kern.step("with_bundle", kern.loader_cmd(bundle_vm))
+    r = kern.step("with_bundle", kern.loader_cmd(bundle.name))
     if r:
         print(kern.label())
         print(dim(f"  $ {r['cmd']}"))
         for ln in r["out"].splitlines():
             if ln.startswith(("bundle:", "SUCCESS", "FAIL")) or "errno" in ln:
                 print("    " + (green(ln) if "SUCCESS" in ln else ln))
-        hits = [ln for ln in r["dmesg"].splitlines() if re.search(r"try_discharge|prevalidate|bcf_canonical_hash", ln)]
+        hits = bcf_dmesg(r["dmesg"])
         if hits:
             print()
             print(bold("  Kernel log (dmesg):"))
             box(hits[:12])
+            ehash = {f"0x{e['hash']:016x}" for e in bd["entries"]}
+            khash = set(re.findall(r"hash=(0x[0-9a-f]+)", " ".join(hits)))
+            if khash & ehash:
+                print(green(f"    ↑ the kernel computed {', '.join(sorted(khash & ehash))} from its own"
+                            " state: the same hash as the bundle entry"))
         print()
         if "SUCCESS" in r["out"]:
             print(green("  → The kernel accepted the program it rejected in step 2."))
@@ -678,29 +758,9 @@ def main():
             print(red(f"  → Load failed (exit {r['rc']}). Output:"))
             box(r["out"].strip().splitlines()[-12:])
     else:
-        print(dim("  On the patched-kernel VM (SETUP.md section 3) this step runs:"))
-        print(dim(f"  $ {kern.loader_cmd(bundle_vm)}"))
-        print(dim("  Re-run with --live there, or --replay a recording made with --record."))
-
-    if a.tamper and mode in ("live", "replay"):
-        pause()
-        banner("5b", "A bad proof", "flip one byte of the proof and load again")
-        if mode == "live":
-            e = bd["entries"][0]
-            bad = bytearray(bundle.read_bytes())
-            off = e["proof_off"] + e["proof_size"] // 2
-            bad[off] ^= 0xFF
-            badf = work / (obj.name + ".tampered.bcf-bundle")
-            badf.write_bytes(bad)
-            kern.stage([badf])
-            print(dim(f"  flipped byte at offset {off} (middle of entry 0's proof)"))
-        r = kern.step("tampered", kern.loader_cmd(f"{kern.stage_vm if mode == 'live' else '<vm>'}/{obj.name}.tampered.bcf-bundle"))
-        if r:
-            print(kern.label())
-            print(dim(f"  $ {r['cmd']}"))
-            box(r["out"].strip().splitlines()[-8:])
-            print()
-            print(red("  → rejected") if "SUCCESS" not in r["out"] else yellow("  → loaded (unexpected)"))
+        print(dim("  With the kernel VM (SETUP.md tier 3), this step runs:"))
+        print(dim(f"  $ {kern.loader_cmd(bundle.name)}"))
+        print(dim("  Re-run without --no-kernel, or with --replay demo/recordings/<obj>.json."))
 
     pause()
 
@@ -717,6 +777,34 @@ def main():
          dim(" structural goal comparison is the TODO noted in step 5.)"),
          "",
          "That is proof-carrying code (Necula & Lee) applied to the eBPF verifier."])
+    if a.tamper and mode in ("live", "replay"):
+        pause()
+        banner(7, "Can someone forge a proof?", "flip one byte of the proof and load again")
+        say(["Same program, same bundle, but one byte in the middle of the proof",
+             "is flipped. The kernel checks every proof before it verifies.", ""])
+        if mode == "live":
+            e = bd["entries"][0]
+            bad = bytearray(bundle.read_bytes())
+            off = e["proof_off"] + e["proof_size"] // 2
+            bad[off] ^= 0xFF
+            badf = work / (obj.name + ".tampered.bcf-bundle")
+            badf.write_bytes(bad)
+            kern.stage([badf])
+            print(dim(f"  flipped byte at offset {off} (middle of entry 0's proof)"))
+        r = kern.step("tampered", kern.loader_cmd(f"{obj.name}.tampered.bcf-bundle"))
+        if r:
+            print(kern.label())
+            print(dim(f"  $ {r['cmd']}"))
+            box([ln for ln in r["out"].strip().splitlines() if "libbpf:" in ln or "errno" in ln][-4:])
+            hits = bcf_dmesg(r["dmesg"])
+            if hits:
+                print()
+                print(bold("  Kernel log (dmesg):"))
+                box(hits[:6])
+            print()
+            print(red("  → rejected: the in-kernel proof checker refused the proof")
+                  if "SUCCESS" not in r["out"] else yellow("  → loaded (unexpected)"))
+
     if a.record:
         print(dim(f"\n  kernel output recorded to {a.record}"))
     print()
